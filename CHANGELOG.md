@@ -7,6 +7,11 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ---
 
+## [0.9.0] - 2026-11-29
+
+### Adicionado
+- **Atualização em Tempo Real de Diretórios & Preview (`DirectoryWatcher`):** observador nativo baseado em `node:fs` (`src/fs/watcher.ts`) monitorando em tempo real o diretório atual, o diretório pai e a subpasta selecionada em preview (`recursive: false`, `persistent: false`, máximo de 3 watchers), com `debounce` (150 ms) e `maxWait` (600 ms) contra rajadas, preservação do item selecionado pelo nome, fallback seguro para diretório ancestral se a pasta aberta for removida externamente e pausa/adiamento inteligente durante modais e outras views (#30, #31).
+
 ## [0.8.0] - 2026-11-28
 
 ### Adicionado
