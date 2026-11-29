@@ -62,6 +62,13 @@ import {
   type FileEntry,
   type SafeFilePreview,
 } from '../fs/explorer.js';
+import {
+  DirectoryWatcher,
+  resolveExistingDirectory,
+  resolveNextSelectedIndex,
+  type DirectoryChangeBatch,
+  type WatchScope,
+} from '../fs/watcher.js';
 import { collectAllCollapsiblePaths } from '../renderers/json.js';
 import {
   renderDirectoryPreview,
@@ -220,12 +227,21 @@ export class ExploreioApp {
   private toastMessage = '';
   private running = false;
 
+  // Observador de arquivos em tempo real (SPEC-008)
+  private readonly dirWatcher: DirectoryWatcher;
+  private externalRefreshRunning = false;
+  private readonly queuedExternalScopes = new Set<WatchScope>();
+  private readonly deferredExternalScopes = new Set<WatchScope>();
+
   constructor(options: ExploreioAppOptions) {
     this.currentDir = path.resolve(options.startDir);
     this.initialMode = options.initialMode;
     this.singleFile = Boolean(options.singleFile);
     this.themeName = options.themeName ?? 'midnight';
     this.showHidden = Boolean(options.showHidden);
+    this.dirWatcher = new DirectoryWatcher({
+      onChange: (batch) => this.handleWatcherChange(batch),
+    });
     const loadedBinds = loadKeybindsRegistry(options.configPath);
     this.keybinds = loadedBinds.registry;
     this.configPath = loadedBinds.configPath;
@@ -247,6 +263,7 @@ export class ExploreioApp {
 
     const cleanup = (): void => {
       this.running = false;
+      this.dirWatcher.close();
       this.screen.leave();
     };
 
@@ -278,6 +295,7 @@ export class ExploreioApp {
 
   private shutdown(): void {
     this.running = false;
+    this.dirWatcher.close();
     process.stdout.off('resize', this.onResize);
     process.stdin.off('data', this.onStdinData);
     this.screen.leave();
@@ -317,6 +335,7 @@ export class ExploreioApp {
         if (ev.name === 'escape' || this.keybinds.matches('global.help', ev) || this.keybinds.matches('global.quit', ev)) {
           this.showHelp = false;
           this.draw();
+          this.flushDeferredExternalRefresh();
         }
         continue;
       }
@@ -358,6 +377,7 @@ export class ExploreioApp {
       this.promptKind = null;
       this.promptInput = '';
       this.draw();
+      this.flushDeferredExternalRefresh();
       return;
     }
 
@@ -487,6 +507,7 @@ export class ExploreioApp {
     if (ev.name === 'escape') {
       this.createModal = null;
       this.draw();
+      this.flushDeferredExternalRefresh();
       return;
     }
 
@@ -722,6 +743,7 @@ export class ExploreioApp {
       this.readerSearchMatches = [];
       await this.refreshSelectedPreview();
       this.draw();
+      this.flushDeferredExternalRefresh();
       return;
     }
     if (this.keybinds.matches('global.help', ev)) {
@@ -894,7 +916,7 @@ export class ExploreioApp {
     this.draw();
   }
 
-  private async reloadDirectory(focusEntryName?: string): Promise<void> {
+  private async reloadDirectory(focusEntryName?: string, fallbackIndex?: number): Promise<void> {
     const parentDir = path.dirname(this.currentDir);
     const [parentRes, currentRes] = await Promise.all([
       parentDir !== this.currentDir
@@ -906,12 +928,8 @@ export class ExploreioApp {
     this.parentEntries = parentRes.entries;
     this.currentEntries = currentRes.entries;
 
-    if (focusEntryName) {
-      const idx = this.currentEntries.findIndex((e) => e.name === focusEntryName);
-      this.selectedIndex = idx >= 0 ? idx : 0;
-    } else {
-      this.selectedIndex = Math.min(this.selectedIndex, Math.max(0, this.currentEntries.length - 1));
-    }
+    const effectiveFallback = fallbackIndex ?? (focusEntryName ? 0 : this.selectedIndex);
+    this.selectedIndex = resolveNextSelectedIndex(this.currentEntries, focusEntryName, effectiveFallback);
 
     await this.refreshSelectedPreview();
     this.refreshGitHeaderSummary();
@@ -922,6 +940,8 @@ export class ExploreioApp {
     const theme = getTheme(this.themeName);
     const { width, height } = this.screen.getSize();
     const previewWidth = Math.max(24, Math.floor(width * 0.45) - 4);
+
+    this.syncDirectoryWatcher();
 
     if (!entry) {
       this.previewBadge = 'VAZIO';
@@ -944,6 +964,93 @@ export class ExploreioApp {
     });
     this.previewBadge = doc.badge;
     this.previewLines = doc.lines;
+  }
+
+  private isBrowserInteractiveIdle(): boolean {
+    return (
+      this.running &&
+      this.view === 'browser' &&
+      !this.promptKind &&
+      !this.createModal &&
+      !this.showHelp
+    );
+  }
+
+  private syncDirectoryWatcher(): void {
+    if (!this.running) return;
+    const parentDir = path.dirname(this.currentDir);
+    const selected = this.currentEntries[this.selectedIndex];
+    const previewDir = selected?.isDirectory ? selected.fullPath : null;
+
+    this.dirWatcher.updateTargets({
+      currentDir: this.currentDir,
+      parentDir: parentDir !== this.currentDir ? parentDir : null,
+      previewDir,
+    });
+  }
+
+  private handleWatcherChange(batch: DirectoryChangeBatch): void {
+    if (!this.running) return;
+    if (!this.isBrowserInteractiveIdle()) {
+      for (const scope of batch.scopes) {
+        this.deferredExternalScopes.add(scope);
+      }
+      return;
+    }
+
+    for (const scope of batch.scopes) {
+      this.queuedExternalScopes.add(scope);
+    }
+    void this.drainExternalRefreshQueue();
+  }
+
+  private flushDeferredExternalRefresh(): void {
+    if (this.deferredExternalScopes.size === 0 || !this.isBrowserInteractiveIdle()) return;
+    for (const scope of this.deferredExternalScopes) {
+      this.queuedExternalScopes.add(scope);
+    }
+    this.deferredExternalScopes.clear();
+    void this.drainExternalRefreshQueue();
+  }
+
+  private async drainExternalRefreshQueue(): Promise<void> {
+    if (this.externalRefreshRunning) return;
+    this.externalRefreshRunning = true;
+
+    try {
+      while (this.queuedExternalScopes.size > 0 && this.isBrowserInteractiveIdle()) {
+        const scopes = new Set(this.queuedExternalScopes);
+        this.queuedExternalScopes.clear();
+        await this.applyExternalScopes(scopes);
+      }
+    } finally {
+      this.externalRefreshRunning = false;
+    }
+  }
+
+  private async applyExternalScopes(scopes: ReadonlySet<WatchScope>): Promise<void> {
+    if (scopes.has('current') || scopes.has('parent')) {
+      const resolved = await resolveExistingDirectory(this.currentDir);
+      if (!this.isBrowserInteractiveIdle()) return;
+
+      if (resolved.fellBack) {
+        this.currentDir = resolved.dirPath;
+        this.filterQuery = '';
+        this.selectedIndex = 0;
+        this.listScroll = 0;
+        this.toastMessage = `Diretório anterior removido; voltando para ${stripUnsafeAnsi(resolved.dirPath)}`;
+        await this.reloadDirectory();
+      } else {
+        const previousName = this.currentEntries[this.selectedIndex]?.name;
+        await this.reloadDirectory(previousName, this.selectedIndex);
+      }
+    } else if (scopes.has('preview')) {
+      await this.refreshSelectedPreview();
+    }
+
+    if (this.isBrowserInteractiveIdle()) {
+      this.draw();
+    }
   }
 
   private async openInFullscreenTerminal(filePath: string, viewMode?: ViewMode): Promise<void> {
@@ -1096,6 +1203,7 @@ export class ExploreioApp {
       } else {
         await this.refreshSelectedPreview();
       }
+      this.flushDeferredExternalRefresh();
     }
     this.draw();
   }
@@ -2175,6 +2283,7 @@ export class ExploreioApp {
       }
       this.view = this.keybindsReturnView;
       this.draw();
+      this.flushDeferredExternalRefresh();
       return;
     }
 
