@@ -412,13 +412,250 @@ export async function createFileOrDir(baseDir: string, rawName: string): Promise
 }
 
 export async function renameEntry(entryPath: string, newName: string): Promise<string> {
-  const trimmed = newName.trim();
-  if (!trimmed || trimmed.includes('/') || trimmed.includes('\\') || trimmed === '.' || trimmed === '..') {
-    throw new Error('Novo nome inválido.');
+  const res = await renameEntrySafe(entryPath, newName);
+  return res.targetPath;
+}
+
+export interface FsOperationItemResult {
+  readonly sourcePath: string;
+  readonly targetPath?: string;
+  readonly ok: boolean;
+  readonly error?: string;
+}
+
+export interface FsBatchOperationResult {
+  readonly succeeded: FsOperationItemResult[];
+  readonly failed: FsOperationItemResult[];
+  readonly focusName?: string;
+}
+
+function normalizeForComparison(filePath: string, platform: NodeJS.Platform): string {
+  const resolved = path.resolve(filePath);
+  return platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isPathSameOrDescendant(
+  parentPath: string,
+  candidatePath: string,
+  platform: NodeJS.Platform
+): boolean {
+  const normParent = normalizeForComparison(parentPath, platform);
+  const normCandidate = normalizeForComparison(candidatePath, platform);
+  const prefix = normParent.endsWith(path.sep) ? normParent : `${normParent}${path.sep}`;
+  return normCandidate === normParent || normCandidate.startsWith(prefix);
+}
+
+async function pathExists(targetPath: string): Promise<boolean> {
+  try {
+    await fs.lstat(targetPath);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT') return false;
+    return true;
   }
-  const target = path.join(path.dirname(path.resolve(entryPath)), trimmed);
-  await fs.rename(path.resolve(entryPath), target);
-  return target;
+}
+
+async function readExistingNamesSet(dirPath: string): Promise<Set<string>> {
+  try {
+    const names = await fs.readdir(dirPath);
+    return new Set(names);
+  } catch {
+    return new Set<string>();
+  }
+}
+
+function hasNameCollision(existingNames: ReadonlySet<string>, candidate: string, platform: NodeJS.Platform): boolean {
+  if (existingNames.has(candidate)) return true;
+  if (platform === 'win32' || platform === 'darwin') {
+    const lower = candidate.toLowerCase();
+    for (const name of existingNames) {
+      if (name.toLowerCase() === lower) return true;
+    }
+  }
+  return false;
+}
+
+function resolveUniqueCopyName(
+  existingNames: ReadonlySet<string>,
+  originalName: string,
+  isDirectory: boolean,
+  platform: NodeJS.Platform
+): string {
+  if (!hasNameCollision(existingNames, originalName, platform)) {
+    return originalName;
+  }
+  const normalizedSet =
+    platform === 'win32' || platform === 'darwin'
+      ? new Set(Array.from(existingNames, (n) => n.toLowerCase()))
+      : existingNames;
+
+  const lastDot = isDirectory ? -1 : originalName.lastIndexOf('.');
+  const hasExt = lastDot > 0;
+  const base = hasExt ? originalName.slice(0, lastDot) : originalName;
+  const ext = hasExt ? originalName.slice(lastDot) : '';
+
+  const first = `${base}-copy${ext}`;
+  const firstKey = platform === 'win32' || platform === 'darwin' ? first.toLowerCase() : first;
+  if (!normalizedSet.has(firstKey)) return first;
+
+  for (let idx = 2; idx < 10_000; idx++) {
+    const candidate = `${base}-copy-${idx}${ext}`;
+    const key = platform === 'win32' || platform === 'darwin' ? candidate.toLowerCase() : candidate;
+    if (!normalizedSet.has(key)) return candidate;
+  }
+  return `${base}-copy-${Date.now()}${ext}`;
+}
+
+export async function renameEntrySafe(
+  entryPath: string,
+  newName: string,
+  platform: NodeJS.Platform = process.platform
+): Promise<EntryCreationResult> {
+  const trimmed = newName.trim();
+  if (!trimmed || trimmed.includes('/') || trimmed.includes('\\')) {
+    throw new Error('Novo nome inválido (use apenas o nome sem separadores de pasta).');
+  }
+
+  const resolvedSource = path.resolve(entryPath);
+  const parentDir = path.dirname(resolvedSource);
+  const validation = validateEntryPathCrossPlatform(parentDir, trimmed, platform, {
+    allowTrailingSlash: false,
+  });
+  if (!validation.ok || !validation.resolvedTarget || !validation.topLevelSegment) {
+    throw new Error(validation.error ?? 'Novo nome inválido.');
+  }
+
+  const target = validation.resolvedTarget;
+  if (target === resolvedSource) {
+    return { targetPath: target, focusName: validation.topLevelSegment };
+  }
+
+  const isCaseOnlyRename =
+    (platform === 'win32' || platform === 'darwin') &&
+    resolvedSource.toLowerCase() === target.toLowerCase();
+
+  if (!isCaseOnlyRename && (await pathExists(target))) {
+    throw new Error('Já existe um arquivo ou pasta com esse nome.');
+  }
+
+  try {
+    await fs.rename(resolvedSource, target);
+    return { targetPath: target, focusName: validation.topLevelSegment };
+  } catch (err) {
+    throw formatFsCreationError(err);
+  }
+}
+
+export async function copyEntriesSafe(
+  sourcePaths: readonly string[],
+  destDir: string,
+  platform: NodeJS.Platform = process.platform
+): Promise<FsBatchOperationResult> {
+  const resolvedDestDir = path.resolve(destDir);
+  const existingNames = await readExistingNamesSet(resolvedDestDir);
+  const succeeded: FsOperationItemResult[] = [];
+  const failed: FsOperationItemResult[] = [];
+  let focusName: string | undefined;
+
+  for (const rawSource of sourcePaths) {
+    const resolvedSource = path.resolve(rawSource);
+    try {
+      const stat = await fs.lstat(resolvedSource);
+      const isDir = stat.isDirectory();
+      if (isDir && isPathSameOrDescendant(resolvedSource, resolvedDestDir, platform)) {
+        failed.push({
+          sourcePath: resolvedSource,
+          ok: false,
+          error: 'Operação bloqueada: não é possível copiar uma pasta para dentro de si mesma.',
+        });
+        continue;
+      }
+
+      const baseName = path.basename(resolvedSource);
+      const targetName = resolveUniqueCopyName(existingNames, baseName, isDir, platform);
+      const targetPath = path.join(resolvedDestDir, targetName);
+
+      await fs.cp(resolvedSource, targetPath, { recursive: true, force: false, errorOnExist: true });
+      existingNames.add(targetName);
+      succeeded.push({ sourcePath: resolvedSource, targetPath, ok: true });
+      if (!focusName) focusName = targetName;
+    } catch (err) {
+      const formatted = formatFsCreationError(err);
+      failed.push({ sourcePath: resolvedSource, ok: false, error: formatted.message });
+    }
+  }
+
+  return { succeeded, failed, focusName };
+}
+
+export async function moveEntriesSafe(
+  sourcePaths: readonly string[],
+  destDir: string,
+  platform: NodeJS.Platform = process.platform
+): Promise<FsBatchOperationResult> {
+  const resolvedDestDir = path.resolve(destDir);
+  const succeeded: FsOperationItemResult[] = [];
+  const failed: FsOperationItemResult[] = [];
+  let focusName: string | undefined;
+
+  for (const rawSource of sourcePaths) {
+    const resolvedSource = path.resolve(rawSource);
+    const baseName = path.basename(resolvedSource);
+    const targetPath = path.join(resolvedDestDir, baseName);
+
+    try {
+      const stat = await fs.lstat(resolvedSource);
+      const isDir = stat.isDirectory();
+
+      if (normalizeForComparison(resolvedSource, platform) === normalizeForComparison(targetPath, platform)) {
+        failed.push({
+          sourcePath: resolvedSource,
+          ok: false,
+          error: `"${baseName}" já está nesta pasta.`,
+        });
+        continue;
+      }
+
+      if (isDir && isPathSameOrDescendant(resolvedSource, resolvedDestDir, platform)) {
+        failed.push({
+          sourcePath: resolvedSource,
+          ok: false,
+          error: 'Operação bloqueada: não é possível mover uma pasta para dentro de si mesma.',
+        });
+        continue;
+      }
+
+      if (await pathExists(targetPath)) {
+        failed.push({
+          sourcePath: resolvedSource,
+          ok: false,
+          error: `Já existe um item chamado "${baseName}" na pasta de destino.`,
+        });
+        continue;
+      }
+
+      try {
+        await fs.rename(resolvedSource, targetPath);
+      } catch (renameErr) {
+        const code = (renameErr as NodeJS.ErrnoException | undefined)?.code;
+        if (code === 'EXDEV') {
+          await fs.cp(resolvedSource, targetPath, { recursive: true, force: false, errorOnExist: true });
+          await fs.rm(resolvedSource, { recursive: true, force: false });
+        } else {
+          throw renameErr;
+        }
+      }
+
+      succeeded.push({ sourcePath: resolvedSource, targetPath, ok: true });
+      if (!focusName) focusName = baseName;
+    } catch (err) {
+      const formatted = formatFsCreationError(err);
+      failed.push({ sourcePath: resolvedSource, ok: false, error: formatted.message });
+    }
+  }
+
+  return { succeeded, failed, focusName };
 }
 
 export async function deleteEntry(entryPath: string): Promise<void> {
@@ -428,6 +665,28 @@ export async function deleteEntry(entryPath: string): Promise<void> {
     throw new Error('Operação bloqueada: não é permitido remover a raiz do sistema.');
   }
   await fs.rm(resolved, { recursive: true, force: false });
+}
+
+export async function deleteEntriesSafe(entryPaths: readonly string[]): Promise<FsBatchOperationResult> {
+  const seen = new Set<string>();
+  const succeeded: FsOperationItemResult[] = [];
+  const failed: FsOperationItemResult[] = [];
+
+  for (const rawPath of entryPaths) {
+    const resolved = path.resolve(rawPath);
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+
+    try {
+      await deleteEntry(resolved);
+      succeeded.push({ sourcePath: resolved, ok: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      failed.push({ sourcePath: resolved, ok: false, error: msg });
+    }
+  }
+
+  return { succeeded, failed };
 }
 
 export async function safeWriteTextFile(filePath: string, content: string): Promise<{ bytes: number }> {

@@ -7,6 +7,12 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ---
 
+## [0.10.0] - 2026-11-30
+
+### Adicionado
+- **Operações de Sistema de Arquivos estilo Yazi (`Space`, `Y`/`C`, `x`, `p`, `u`, `r`, `d`):** multi-seleção de arquivos e pastas com `Space`, clipboard interno para **copiar** (`Y`/`C`) e **mover/recortar** (`x`) entre diretórios e **colar** (`p`) com proteção contra sobrescrita, bloqueio de loop recursivo e fallback cross-device (`EXDEV`); renomeação segura cross-OS (`renameEntrySafe`) e exclusão segura individual ou em lote (`deleteEntriesSafe`) com confirmação explícita e indicadores visuais (`●`, `⧉`, `✂`) nos 3 temas oficiais (#34, #35).
+- **Modal de Ajuda em 5 Guias (`?`):** refatoração da ajuda interativa para `src/tui/helpModal.ts` com 5 guias (`1:Navegador`, `2:Arquivos`, `3:Leitor`, `4:Editor Vim`, `5:Git & Binds`), navegação por numerais (`1`–`5`), setas (`←`/`→`, `h`/`l`) e `Tab`/`Shift+Tab`, abertura contextualizada e leitura dinâmica de keybinds customizados (#34, #35).
+
 ## [0.9.0] - 2026-11-29
 
 ### Adicionado

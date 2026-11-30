@@ -84,7 +84,8 @@ A renderização de diagramas Mermaid no **Exploreio** é delegada ao pacote ofi
 | **Navegador / Leitor** | `o` ou `F` | Abrir arquivo em **novo terminal em tela cheia** (ideal em painel splitado) |
 | **Navegador / Leitor** | `y` | Copiar caminho completo selecionado (arquivo ou pasta) |
 | **Navegador** | `n` / `N` (`m`) | **Novo arquivo** (com seletor/escrita de extensão e abrir no Vim) / **Nova pasta** (subpastas cross-OS) |
-| **Navegador** | `c` / `a` / `r` / `d` | Duplicar / Criar rápido / Renomear / Excluir (com confirmação) |
+| **Navegador** | `Space` · `Y`/`C` · `x` · `p` · `u` | **Selecionar item(ns)** · **Copiar** · **Mover (recortar)** · **Colar na pasta** · Limpar seleção/clipboard |
+| **Navegador** | `c` / `a` / `r` / `d` | Duplicar / Criar rápido / **Renomear** (cross-OS) / **Excluir** item ou marcados (com confirmação) |
 | **Navegador** | `Tab` ou `Ctrl+G` | Abrir **Painel Git & GitHub** (status, commits parados, árvore, branches e PRs) |
 | **Painel Git** | `1`–`4` / `Tab` · `↑`/`↓` · `J`/`K` | Trocar aba · selecionar item · rolar diff/detalhes |
 | **Painel Git** | `s`/`S`/`c` · `p`/`P`/`f`/`b` · `?` | Stage/All/Commit · Pull/Push/Fetch/+Branch · **Paleta de Comandos Rápidos** |
@@ -96,7 +97,7 @@ A renderização de diagramas Mermaid no **Exploreio** é delegada ao pacote ofi
 | **Leitor (JSON Tree)** | `Enter`/`←`/`→` · `e`/`c` | Abrir/fechar nó selecionado · expandir/recolher tudo |
 | **Leitor** | `/` · `n`/`N` | Buscar texto no arquivo e navegar ocorrências |
 | **Global** | `K` ou `Ctrl+K` | Abrir **Painel Interativo de Edição de Keybinds** (também acessível dentro do `?`) |
-| **Global** | `t` · `?` · `Esc`/`q` | Trocar tema · Ajuda dinâmica · Voltar/Sair |
+| **Global** | `t` · `?` · `Esc`/`q` | Trocar tema · **Ajuda dinâmica em 5 guias (`1`–`5`, `←`/`→`, `Tab`)** · Voltar/Sair |
 
 ## 🎛️ Customização de Keybinds & Arquivo de Config Base
 
