@@ -48,14 +48,16 @@ import {
   type GitQuickActionId,
 } from '../git/gitView.js';
 import {
+  copyEntriesSafe,
   createFileOrDir,
   createFileSafe,
   createFolderSafe,
-  deleteEntry,
+  deleteEntriesSafe,
   duplicateEntrySafe,
   formatBytes,
+  moveEntriesSafe,
   readDirectoryEntries,
-  renameEntry,
+  renameEntrySafe,
   safeReadFilePreview,
   safeWriteTextFile,
   suggestDuplicateName,
@@ -88,6 +90,13 @@ import {
   type CreateEntryModalState,
 } from './createEntryModal.js';
 import { openInFullscreenShell } from './fullscreenLauncher.js';
+import {
+  getDefaultHelpTabForView,
+  getHelpTabByNumber,
+  getNextHelpTab,
+  renderHelpModalOverlay,
+  type HelpTabId,
+} from './helpModal.js';
 import { parseInputChunk, type KeyEvent } from './input.js';
 import {
   KEYBINDS_TABS,
@@ -155,6 +164,7 @@ export class ExploreioApp {
   private view: AppView = 'browser';
   private showHidden: boolean;
   private showHelp = false;
+  private helpTab: HelpTabId = 'browser';
 
   // Estado do navegador 3 painéis
   private currentDir: string;
@@ -163,6 +173,11 @@ export class ExploreioApp {
   private selectedIndex = 0;
   private listScroll = 0;
   private filterQuery = '';
+
+  // Seleção múltipla & Clipboard interno de arquivos (SPEC-009)
+  private readonly selectedPaths = new Set<string>();
+  private fsClipboard: { mode: 'copy' | 'move'; paths: string[] } | null = null;
+  private pendingDeletePaths: string[] = [];
 
   // Preview & Leitor Fullscreen
   private previewLines: string[] = [];
@@ -326,6 +341,34 @@ export class ExploreioApp {
       }
 
       if (this.showHelp) {
+        if (ev.name === 'char' && ev.char) {
+          const numberedTab = getHelpTabByNumber(ev.char);
+          if (numberedTab) {
+            this.helpTab = numberedTab;
+            this.draw();
+            continue;
+          }
+          if (ev.char === 'h') {
+            this.helpTab = getNextHelpTab(this.helpTab, -1);
+            this.draw();
+            continue;
+          }
+          if (ev.char === 'l') {
+            this.helpTab = getNextHelpTab(this.helpTab, 1);
+            this.draw();
+            continue;
+          }
+        }
+        if (ev.name === 'left' || (ev.shift && ev.name === 'tab')) {
+          this.helpTab = getNextHelpTab(this.helpTab, -1);
+          this.draw();
+          continue;
+        }
+        if (ev.name === 'right' || ev.name === 'tab') {
+          this.helpTab = getNextHelpTab(this.helpTab, 1);
+          this.draw();
+          continue;
+        }
         if (this.keybinds.matches('global.openKeybinds', ev)) {
           this.showHelp = false;
           const ret = this.view === 'reader' || this.view === 'git' ? this.view : 'browser';
@@ -423,23 +466,32 @@ export class ExploreioApp {
         const current = this.currentEntries[this.selectedIndex];
         if (current) {
           try {
-            await renameEntry(current.fullPath, value);
-            this.toastMessage = `Renomeado para: ${value.trim()}`;
-            await this.reloadDirectory();
+            const res = await renameEntrySafe(current.fullPath, value);
+            this.syncRenamedPathReferences(current.fullPath, res.targetPath);
+            this.toastMessage = `Renomeado para: ${res.focusName}`;
+            await this.reloadDirectory(res.focusName);
           } catch (err) {
             this.toastMessage = err instanceof Error ? err.message : String(err);
           }
         }
       } else if (kind === 'delete') {
-        const current = this.currentEntries[this.selectedIndex];
-        if (current && (value.trim().toLowerCase() === 'y' || value.trim().toLowerCase() === 's')) {
-          try {
-            await deleteEntry(current.fullPath);
-            this.toastMessage = `Removido: ${current.name}`;
-            await this.reloadDirectory();
-          } catch (err) {
-            this.toastMessage = err instanceof Error ? err.message : String(err);
+        const targets = [...this.pendingDeletePaths];
+        this.pendingDeletePaths = [];
+        if (targets.length > 0 && (value.trim().toLowerCase() === 'y' || value.trim().toLowerCase() === 's')) {
+          const res = await deleteEntriesSafe(targets);
+          for (const item of res.succeeded) {
+            this.removePathFromFsState(item.sourcePath);
           }
+          if (res.failed.length === 0) {
+            this.toastMessage =
+              res.succeeded.length === 1
+                ? `Removido: ${path.basename(res.succeeded[0]!.sourcePath)}`
+                : `Removidos ${res.succeeded.length} itens com sucesso.`;
+          } else {
+            const firstErr = res.failed[0]?.error ?? 'Erro ao remover';
+            this.toastMessage = `Removidos: ${res.succeeded.length} · Falhas: ${res.failed.length} (${firstErr})`;
+          }
+          await this.reloadDirectory();
         } else {
           this.toastMessage = 'Exclusão cancelada.';
         }
@@ -580,6 +632,7 @@ export class ExploreioApp {
       process.exit(0);
     }
     if (this.keybinds.matches('global.help', ev)) {
+      this.helpTab = getDefaultHelpTabForView('browser');
       this.showHelp = true;
       this.draw();
       return;
@@ -632,16 +685,91 @@ export class ExploreioApp {
       this.draw();
       return;
     }
+    if (this.keybinds.matches('browser.toggleSelect', ev) && this.currentEntries[this.selectedIndex]) {
+      const current = this.currentEntries[this.selectedIndex]!;
+      if (this.selectedPaths.has(current.fullPath)) {
+        this.selectedPaths.delete(current.fullPath);
+      } else {
+        this.selectedPaths.add(current.fullPath);
+      }
+      if (this.selectedIndex < maxIdx) {
+        this.selectedIndex++;
+        await this.refreshSelectedPreview();
+      }
+      this.draw();
+      return;
+    }
+    if (this.keybinds.matches('browser.yankCopy', ev)) {
+      const targets = this.getTargetPathsForFsAction();
+      if (targets.length === 0) {
+        this.toastMessage = 'Nenhum item selecionado para copiar.';
+      } else {
+        this.fsClipboard = { mode: 'copy', paths: targets };
+        this.selectedPaths.clear();
+        const pasteKey = this.keybinds.formatActionKeys('browser.paste', '/');
+        const label = targets.length === 1 ? `"${path.basename(targets[0]!)}"` : `${targets.length} itens`;
+        this.toastMessage = `Copiado: ${label} · navegue e pressione ${pasteKey} para colar`;
+      }
+      this.draw();
+      return;
+    }
+    if (this.keybinds.matches('browser.yankMove', ev)) {
+      const targets = this.getTargetPathsForFsAction();
+      if (targets.length === 0) {
+        this.toastMessage = 'Nenhum item selecionado para mover.';
+      } else {
+        this.fsClipboard = { mode: 'move', paths: targets };
+        this.selectedPaths.clear();
+        const pasteKey = this.keybinds.formatActionKeys('browser.paste', '/');
+        const label = targets.length === 1 ? `"${path.basename(targets[0]!)}"` : `${targets.length} itens`;
+        this.toastMessage = `Recortado p/ mover: ${label} · navegue e pressione ${pasteKey} para colar`;
+      }
+      this.draw();
+      return;
+    }
+    if (this.keybinds.matches('browser.paste', ev)) {
+      await this.executeFsPaste();
+      return;
+    }
+    if (this.keybinds.matches('browser.clearSelection', ev)) {
+      if (this.selectedPaths.size > 0 || this.fsClipboard) {
+        this.selectedPaths.clear();
+        this.fsClipboard = null;
+        this.toastMessage = 'Seleção e clipboard interno limpos.';
+        this.draw();
+      }
+      return;
+    }
+    if (ev.name === 'escape') {
+      if (this.filterQuery) {
+        this.filterQuery = '';
+        await this.reloadDirectory();
+        this.toastMessage = 'Filtro limpo.';
+        this.draw();
+        return;
+      }
+      if (this.selectedPaths.size > 0 || this.fsClipboard) {
+        this.selectedPaths.clear();
+        this.fsClipboard = null;
+        this.toastMessage = 'Seleção e clipboard interno limpos.';
+        this.draw();
+        return;
+      }
+    }
     if (this.keybinds.matches('browser.renameEntry', ev) && this.currentEntries[this.selectedIndex]) {
       this.promptKind = 'rename';
       this.promptInput = this.currentEntries[this.selectedIndex]?.name ?? '';
       this.draw();
       return;
     }
-    if (this.keybinds.matches('browser.deleteEntry', ev) && this.currentEntries[this.selectedIndex]) {
-      this.promptKind = 'delete';
-      this.promptInput = '';
-      this.draw();
+    if (this.keybinds.matches('browser.deleteEntry', ev)) {
+      const targets = this.getTargetPathsForFsAction();
+      if (targets.length > 0) {
+        this.pendingDeletePaths = targets;
+        this.promptKind = 'delete';
+        this.promptInput = '';
+        this.draw();
+      }
       return;
     }
     if (this.keybinds.matches('browser.copyPath', ev)) {
@@ -726,6 +854,90 @@ export class ExploreioApp {
     this.draw();
   }
 
+  private getTargetPathsForFsAction(): string[] {
+    if (this.selectedPaths.size > 0) {
+      return Array.from(this.selectedPaths);
+    }
+    const current = this.currentEntries[this.selectedIndex];
+    return current ? [current.fullPath] : [];
+  }
+
+  private syncRenamedPathReferences(oldPath: string, newPath: string): void {
+    if (this.selectedPaths.has(oldPath)) {
+      this.selectedPaths.delete(oldPath);
+      this.selectedPaths.add(newPath);
+    }
+    if (this.fsClipboard) {
+      this.fsClipboard = {
+        ...this.fsClipboard,
+        paths: this.fsClipboard.paths.map((p) => (p === oldPath ? newPath : p)),
+      };
+    }
+  }
+
+  private removePathFromFsState(targetPath: string): void {
+    this.selectedPaths.delete(targetPath);
+    if (this.fsClipboard) {
+      const remaining = this.fsClipboard.paths.filter((p) => p !== targetPath);
+      this.fsClipboard = remaining.length > 0 ? { ...this.fsClipboard, paths: remaining } : null;
+    }
+  }
+
+  private buildDeletePromptLabel(): string {
+    const targets = this.pendingDeletePaths;
+    if (targets.length === 1) {
+      const targetPath = targets[0]!;
+      const entry = this.currentEntries.find((e) => e.fullPath === targetPath);
+      const safeName = stripUnsafeAnsi(entry?.name ?? path.basename(targetPath));
+      if (entry?.isDirectory) {
+        return `Excluir pasta "${safeName}" recursivamente? (y/N): `;
+      }
+      return `Excluir "${safeName}"? (y/N): `;
+    }
+    if (targets.length > 1) {
+      return `Excluir ${targets.length} itens marcados? (y/N): `;
+    }
+    return `Excluir "${stripUnsafeAnsi(this.currentEntries[this.selectedIndex]?.name ?? '')}"? (y/N): `;
+  }
+
+  private async executeFsPaste(): Promise<void> {
+    if (!this.fsClipboard || this.fsClipboard.paths.length === 0) {
+      const copyKey = this.keybinds.formatActionKeys('browser.yankCopy', '/');
+      const moveKey = this.keybinds.formatActionKeys('browser.yankMove', '/');
+      this.toastMessage = `Nada para colar. Use ${copyKey} (copiar) ou ${moveKey} (mover) antes.`;
+      this.draw();
+      return;
+    }
+
+    const { mode, paths } = this.fsClipboard;
+    const res =
+      mode === 'copy'
+        ? await copyEntriesSafe(paths, this.currentDir)
+        : await moveEntriesSafe(paths, this.currentDir);
+
+    if (mode === 'move') {
+      const failedPaths = res.failed.map((f) => f.sourcePath);
+      this.fsClipboard = failedPaths.length > 0 ? { mode: 'move', paths: failedPaths } : null;
+    }
+
+    const verb = mode === 'copy' ? 'Copiado' : 'Movido';
+    const verbPlural = mode === 'copy' ? 'Copiados' : 'Movidos';
+    if (res.failed.length === 0) {
+      this.toastMessage =
+        res.succeeded.length === 1
+          ? `${verb}: ${res.focusName ?? path.basename(res.succeeded[0]!.sourcePath)}`
+          : `${verbPlural} ${res.succeeded.length} itens para esta pasta.`;
+    } else if (res.succeeded.length > 0) {
+      const firstErr = res.failed[0]?.error ?? 'erro desconhecido';
+      this.toastMessage = `${verbPlural}: ${res.succeeded.length} · Falhas: ${res.failed.length} (${firstErr})`;
+    } else {
+      this.toastMessage = res.failed[0]?.error ?? 'Não foi possível concluir a operação.';
+    }
+
+    await this.reloadDirectory(res.focusName);
+    this.draw();
+  }
+
   private async handleReaderKey(ev: KeyEvent): Promise<void> {
     this.toastMessage = '';
     const { height } = this.screen.getSize();
@@ -747,6 +959,7 @@ export class ExploreioApp {
       return;
     }
     if (this.keybinds.matches('global.help', ev)) {
+      this.helpTab = getDefaultHelpTabForView('reader');
       this.showHelp = true;
       this.draw();
       return;
@@ -1335,16 +1548,26 @@ export class ExploreioApp {
       const cEntry = this.currentEntries[cIdx];
       if (cEntry) {
         const selected = cIdx === this.selectedIndex;
+        const isMarked = this.selectedPaths.has(cEntry.fullPath);
+        const clipMode = this.fsClipboard?.paths.includes(cEntry.fullPath) ? this.fsClipboard.mode : null;
+        const markPrefixPlain = isMarked ? '● ' : clipMode === 'copy' ? '⧉ ' : clipMode === 'move' ? '✂ ' : '';
+        const markPrefixStyled = isMarked
+          ? `${fg(theme.warning)}${BOLD}●${RESET} `
+          : clipMode === 'copy'
+            ? `${fg(theme.success)}${BOLD}⧉${RESET} `
+            : clipMode === 'move'
+              ? `${fg(theme.danger)}${BOLD}✂${RESET} `
+              : '';
         const sizeLabel = cEntry.isDirectory ? '/' : formatBytes(cEntry.size);
         const badge = getFileBadge(cEntry, theme);
-        const nameBudget = Math.max(8, currentW - sizeLabel.length - 5);
+        const nameBudget = Math.max(8, currentW - sizeLabel.length - 5 - markPrefixPlain.length);
         const clippedName = truncateAnsi(stripUnsafeAnsi(cEntry.name), nameBudget);
         if (selected) {
-          const inner = ` ▸ ${clippedName}${' '.repeat(Math.max(1, currentW - visibleLength(clippedName) - sizeLabel.length - 4))}${sizeLabel} `;
+          const inner = ` ▸ ${markPrefixPlain}${clippedName}${' '.repeat(Math.max(1, currentW - visibleLength(clippedName) - markPrefixPlain.length - sizeLabel.length - 4))}${sizeLabel} `;
           rowStr += `${bg(theme.selectionBg)}${fg(theme.selectionFg)}${BOLD}${fitAnsi(inner, currentW)}${RESET}`;
         } else {
           const color = cEntry.isDirectory ? theme.dir : theme.text;
-          const left = ` ${badge} ${fg(color)}${clippedName}${RESET}`;
+          const left = ` ${badge} ${markPrefixStyled}${fg(color)}${clippedName}${RESET}`;
           const pad = ' '.repeat(Math.max(1, currentW - visibleLength(left) - sizeLabel.length - 1));
           rowStr += fitAnsi(`${left}${pad}${fg(theme.muted)}${DIM}${sizeLabel}${RESET} `, currentW);
         }
@@ -1409,14 +1632,14 @@ export class ExploreioApp {
         create: 'Criar arquivo ou pasta/ : ',
         duplicate: 'Duplicar para: ',
         rename: 'Renomear para: ',
-        delete: `Excluir "${this.currentEntries[this.selectedIndex]?.name ?? ''}"? (y/N): `,
+        delete: this.buildDeletePromptLabel(),
         'git-commit': 'git commit -m : ',
         'git-branch-create': 'Nova branch (git checkout -b): ',
         'git-confirm': `${this.gitPendingConfirm?.label ?? 'Confirmar operação Git'}? (y/N): `,
         'keybinds-filter': 'Filtrar keybinds: ',
         'keybinds-reset-confirm': 'Restaurar TODOS os keybinds para o padrão? (y/N): ',
       };
-      const text = ` ${labels[this.promptKind]}${this.promptInput}█`;
+      const text = ` ${labels[this.promptKind]}${stripUnsafeAnsi(this.promptInput)}█`;
       return `${bg(theme.selectionBg)}${fg(theme.selectionFg)}${BOLD}${fitAnsi(text, width)}${RESET}`;
     }
 
@@ -1426,7 +1649,7 @@ export class ExploreioApp {
     }
 
     if (this.toastMessage) {
-      return `${bg(theme.statusBg)}${fg(theme.warning)}${BOLD}${fitAnsi(` ◆ ${this.toastMessage}`, width)}${RESET}`;
+      return `${bg(theme.statusBg)}${fg(theme.warning)}${BOLD}${fitAnsi(` ◆ ${stripUnsafeAnsi(this.toastMessage)}`, width)}${RESET}`;
     }
 
     if (this.view === 'keybinds') {
@@ -1458,79 +1681,29 @@ export class ExploreioApp {
 
     const pos = this.currentEntries.length > 0 ? `${this.selectedIndex + 1}/${this.currentEntries.length}` : '0/0';
     const filterTag = this.filterQuery ? ` [filtro: ${this.filterQuery}]` : '';
+    const selTag = this.selectedPaths.size > 0 ? ` [● ${this.selectedPaths.size} sel]` : '';
+    const pasteKey = this.keybinds.formatActionKeys('browser.paste', '/');
+    const clipTag = this.fsClipboard
+      ? this.fsClipboard.mode === 'copy'
+        ? ` [⧉ copiar ${this.fsClipboard.paths.length} · ${pasteKey}]`
+        : ` [✂ mover ${this.fsClipboard.paths.length} · ${pasteKey}]`
+      : '';
     const kbKey = this.keybinds.formatActionKeys('global.openKeybinds', '/');
     const helpKey = this.keybinds.formatActionKeys('global.help', '/');
     const quitKey = this.keybinds.formatActionKeys('global.quit', '/');
-    const hint = ` ${pos}${filterTag} · Enter Ler · Tab/Ctrl+G Git · e Vim · ${kbKey} Binds · t Tema · ${helpKey} Ajuda · ${quitKey} Sair`;
+    const hint = ` ${pos}${filterTag}${selTag}${clipTag} · Enter Ler · Tab/Ctrl+G Git · e Vim · ${kbKey} Binds · ${helpKey} Ajuda · ${quitKey} Sair`;
     return `${bg(theme.statusBg)}${fg(theme.statusFg)}${fitAnsi(hint, width)}${RESET}`;
   }
 
   private overlayHelpModal(lines: string[], width: number, height: number, theme: ThemePalette): void {
-    const boxW = Math.min(82, width - 4);
-    const k = (id: Parameters<KeybindRegistry['formatActionKeys']>[0]): string =>
-      this.keybinds.formatActionKeys(id, '/');
-    const row = (keys: string, desc: string): string => `  ${keys.padEnd(18).slice(0, 18)} ${desc}`;
-    const kbKey = k('global.openKeybinds');
-
-    const helpItems = [
-      '  NAVEGADOR (3 Painéis estilo Yazi)',
-      row(`${k('browser.moveUp')} · ${k('browser.moveDown')}`, 'Mover seleção (roda do mouse suportada)'),
-      row(k('browser.open'), 'Entrar na pasta ou ABRIR ARQUIVO NO LEITOR'),
-      row(k('browser.parentDir'), 'Subir para diretório pai'),
-      row(k('browser.filter'), 'Filtrar arquivos (fuzzy)'),
-      row(k('browser.toggleHidden'), 'Mostrar/ocultar arquivos ocultos'),
-      row(k('browser.copyPath'), 'Copiar caminho selecionado (arquivo ou pasta)'),
-      row(`${k('browser.createFile')} / ${k('browser.createFolder')}`, 'Novo arquivo (com extensão) / Nova pasta cross-OS'),
-      row(`${k('browser.duplicateEntry')} / ${k('browser.renameEntry')} / ${k('browser.deleteEntry')}`, 'Duplicar / Renomear / Excluir (com confirmação)'),
-      row(k('browser.openGitPanel'), 'Abrir PAINEL GIT / GITHUB (status, árvore, branches, PRs)'),
-      '',
-      '  PAINEL GIT / GITHUB',
-      row(`1-4 / ${k('git.nextTab')}`, 'Alternar abas (Status/Parados · Árvore · Branches · GitHub)'),
-      row(`${k('git.stageToggle')} · ${k('git.stageAll')} · ${k('git.commit')}`, 'Stage/Unstage · Stage All · Commit com mensagem'),
-      row(`${k('git.pull')}/${k('git.push')}/${k('git.fetch')}/${k('git.createBranch')}`, `Pull · Push · Fetch · Nova branch (${k('git.quickPalette')} paleta)`),
-      '',
-      '  MODO LEITOR FULLSCREEN (Markdown · Mermaid · JSON · HTML · Código)',
-      row(k('reader.toggleMode'), 'Alternar modo (Rendered↔Raw | Tree↔Pretty | Reader↔Source)'),
-      row(k('reader.openFullscreen'), 'Abrir arquivo em novo terminal TELA CHEIA'),
-      row(`${k('reader.jsonToggleNode')}`, `JSON Tree: alternar nó (${k('reader.jsonExpandAll')}=tudo, ${k('reader.jsonCollapseAll')}=recolher)`),
-      row(`${k('reader.search')} · ${k('reader.searchNext')}/${k('reader.searchPrev')}`, 'Buscar texto no arquivo e saltar ocorrências'),
-      row(k('reader.openEditor'), 'Abrir arquivo no EDITOR VIM NATIVO'),
-      row(k('global.cycleTheme'), 'Alternar tema (Midnight · Parchment Light · Nord)'),
-      row(k('reader.back'), 'Voltar ao navegador (ou sair)'),
-      '',
-      '  CUSTOMIZAÇÃO DE KEYBINDS (Pressione ' + kbKey + ' agora para editar!)',
-      row(kbKey, 'Abrir PAINEL INTERATIVO DE EDIÇÃO DE BINDS'),
-      row('~/.exploreiorc.json', 'Config base (rode "exploreio --init-config" para gerar)'),
-      '',
-      '  MODO EDITOR VIM (NORMAL · INSERT · VISUAL · COMMAND)',
-      row('i/I/a/A/o/O · Esc', 'Entrar em INSERT · voltar para NORMAL'),
-      row(':w · :wq · :q!', 'Salvar · Salvar e sair · Sair sem salvar · :<linha>'),
-    ];
-
-    const startRow = Math.max(1, Math.floor((height - (helpItems.length + 4)) / 2));
-    const padLeft = ' '.repeat(Math.max(0, Math.floor((width - boxW) / 2)));
-    const innerW = boxW - 2;
-
-    const modalLines: string[] = [
-      `${padLeft}${fg(theme.borderActive)}${BOLD}╭${'─'.repeat(innerW)}╮${RESET}`,
-      `${padLeft}${fg(theme.borderActive)}${BOLD}│${bg(theme.headerBg)}${fg(theme.accent)}${fitAnsi(`  ◈ EXPLOREIO — ATALHOS (${kbKey} Editar Binds · Esc/? Fechar)`, innerW)}${RESET}${fg(theme.borderActive)}${BOLD}│${RESET}`,
-      ...helpItems.map((item) => {
-        const isHeader =
-          item.startsWith('  NAVEGADOR') ||
-          item.startsWith('  PAINEL') ||
-          item.startsWith('  MODO') ||
-          item.startsWith('  CUSTOMIZAÇÃO');
-        return `${padLeft}${fg(theme.borderActive)}│${bg(theme.statusBg)}${fg(isHeader ? theme.accentAlt : theme.text)}${fitAnsi(item, innerW)}${RESET}${fg(theme.borderActive)}│${RESET}`;
-      }),
-      `${padLeft}${fg(theme.borderActive)}${BOLD}╰${'─'.repeat(innerW)}╯${RESET}`,
-    ];
-
-    modalLines.forEach((mLine, offset) => {
-      const targetRow = startRow + offset;
-      if (targetRow >= 0 && targetRow < lines.length) {
-        lines[targetRow] = mLine;
-      }
+    const modalLines = renderHelpModalOverlay({
+      activeTab: this.helpTab,
+      keybinds: this.keybinds,
+      width,
+      height,
+      theme,
     });
+    applyModalOverlay(lines, modalLines, height);
   }
 
   // ==================== PAINEL GIT & GITHUB (SPEC-005) ====================
