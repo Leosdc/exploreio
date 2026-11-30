@@ -33,6 +33,11 @@ export type KeybindActionId =
   | 'browser.createFolder'
   | 'browser.duplicateEntry'
   | 'browser.createEntry'
+  | 'browser.toggleSelect'
+  | 'browser.yankCopy'
+  | 'browser.yankMove'
+  | 'browser.paste'
+  | 'browser.clearSelection'
   | 'browser.renameEntry'
   | 'browser.deleteEntry'
   | 'browser.copyPath'
@@ -192,8 +197,13 @@ export const DEFAULT_KEYBIND_DEFINITIONS: readonly KeybindDefinition[] = [
   { id: 'browser.createFolder', context: 'browser', action: 'createFolder', label: 'Nova pasta', description: 'Abre modal para criar pasta ou subpastas aninhadas cross-OS', defaultKeys: ['N', 'm'] },
   { id: 'browser.duplicateEntry', context: 'browser', action: 'duplicateEntry', label: 'Duplicar item', description: 'Duplica o arquivo ou pasta selecionado com nome seguro', defaultKeys: ['c'] },
   { id: 'browser.createEntry', context: 'browser', action: 'createEntry', label: 'Criar rápido (legado)', description: 'Prompt rápido para criar arquivo ou pasta (terminando com /)', defaultKeys: ['a'] },
-  { id: 'browser.renameEntry', context: 'browser', action: 'renameEntry', label: 'Renomear', description: 'Renomeia o arquivo ou pasta selecionado', defaultKeys: ['r'] },
-  { id: 'browser.deleteEntry', context: 'browser', action: 'deleteEntry', label: 'Excluir', description: 'Exclui o item selecionado (com confirmação)', defaultKeys: ['d'] },
+  { id: 'browser.toggleSelect', context: 'browser', action: 'toggleSelect', label: 'Selecionar item', description: 'Marca ou desmarca o item atual para copiar, mover ou excluir em lote', defaultKeys: ['space'] },
+  { id: 'browser.yankCopy', context: 'browser', action: 'yankCopy', label: 'Copiar item(ns)', description: 'Coloca o item atual ou itens marcados no clipboard interno para cópia', defaultKeys: ['Y', 'C'] },
+  { id: 'browser.yankMove', context: 'browser', action: 'yankMove', label: 'Mover / Recortar', description: 'Marca o item atual ou itens marcados no clipboard interno para mover', defaultKeys: ['x'] },
+  { id: 'browser.paste', context: 'browser', action: 'paste', label: 'Colar na pasta', description: 'Cola (copia ou move) os itens do clipboard interno na pasta atual', defaultKeys: ['p'] },
+  { id: 'browser.clearSelection', context: 'browser', action: 'clearSelection', label: 'Limpar seleção', description: 'Limpa itens marcados e o clipboard interno de copiar/mover', defaultKeys: ['u'] },
+  { id: 'browser.renameEntry', context: 'browser', action: 'renameEntry', label: 'Renomear', description: 'Renomeia o arquivo ou pasta selecionado com validação cross-OS', defaultKeys: ['r'] },
+  { id: 'browser.deleteEntry', context: 'browser', action: 'deleteEntry', label: 'Excluir', description: 'Exclui o item selecionado ou itens marcados (com confirmação)', defaultKeys: ['d'] },
   { id: 'browser.copyPath', context: 'browser', action: 'copyPath', label: 'Copiar caminho', description: 'Copia o caminho completo para a área de transferência', defaultKeys: ['y'] },
   { id: 'browser.openEditor', context: 'browser', action: 'openEditor', label: 'Editor Vim', description: 'Abre o arquivo selecionado no Editor Modal Vim', defaultKeys: ['e'] },
   { id: 'browser.openFullscreen', context: 'browser', action: 'openFullscreen', label: 'Abrir Fullscreen', description: 'Abre o arquivo em novo terminal em tela cheia', defaultKeys: ['o', 'F'] },
