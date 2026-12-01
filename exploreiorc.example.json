@@ -33,6 +33,8 @@
       "openEditor": ["e"],
       "openFullscreen": ["o", "F"],
       "openGitPanel": ["tab", "ctrl+g"],
+      "openMindioGraph": ["M"],
+      "openMindioWeb": ["B"],
       "refresh": ["R"]
     },
     "reader": {

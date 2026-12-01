@@ -44,6 +44,8 @@ export type KeybindActionId =
   | 'browser.openEditor'
   | 'browser.openFullscreen'
   | 'browser.openGitPanel'
+  | 'browser.openMindioGraph'
+  | 'browser.openMindioWeb'
   | 'browser.refresh'
   | 'reader.back'
   | 'reader.moveUp'
@@ -208,6 +210,8 @@ export const DEFAULT_KEYBIND_DEFINITIONS: readonly KeybindDefinition[] = [
   { id: 'browser.openEditor', context: 'browser', action: 'openEditor', label: 'Editor Vim', description: 'Abre o arquivo selecionado no Editor Modal Vim', defaultKeys: ['e'] },
   { id: 'browser.openFullscreen', context: 'browser', action: 'openFullscreen', label: 'Abrir Fullscreen', description: 'Abre o arquivo em novo terminal em tela cheia', defaultKeys: ['o', 'F'] },
   { id: 'browser.openGitPanel', context: 'browser', action: 'openGitPanel', label: 'Painel Git', description: 'Abre o Painel Git & GitHub nativo', defaultKeys: ['tab', 'ctrl+g'] },
+  { id: 'browser.openMindioGraph', context: 'browser', action: 'openMindioGraph', label: 'Grafo Mindio', description: 'Abre o grafo interativo de arquitetura (@leosdc/mindio) no terminal', defaultKeys: ['M'] },
+  { id: 'browser.openMindioWeb', context: 'browser', action: 'openMindioWeb', label: 'Grafo Mindio (Web)', description: 'Abre o grafo interativo (@leosdc/mindio) no localhost via navegador', defaultKeys: ['B'] },
   { id: 'browser.refresh', context: 'browser', action: 'refresh', label: 'Recarregar pasta', description: 'Recarrega a listagem do diretório atual', defaultKeys: ['R'] },
 
   // Reader
