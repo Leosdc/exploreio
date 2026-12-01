@@ -26,14 +26,15 @@ Um gerenciador de arquivos para CLI/terminal inspirado no **Yazi**, projetado pa
 
 ### Via npm (Recomendado)
 
-O pacote [**`@leosdc/termaid`**](https://github.com/Leosdc/termaid) é dependência direta do Exploreio e é instalado automaticamente junto com o CLI para renderização de diagramas Mermaid (`.mmd`, `.mermaid` e blocos ` ```mermaid ` em Markdown).
+Os pacotes [**`@leosdc/termaid`**](https://github.com/Leosdc/termaid) (renderização 2D de diagramas Mermaid) e [**`@leosdc/mindio`**](https://github.com/Leosdc/mindio) (grafo interativo de arquitetura, dependências e impacto) são dependências diretas do Exploreio e são instalados automaticamente junto com o CLI.
 
 ```bash
-# Instalação global (ativa os comandos `exploreio` e `exp` + instala `@leosdc/termaid`)
+# Instalação global (ativa os comandos `exploreio` e `exp` + instala `@leosdc/termaid` e `@leosdc/mindio`)
 npm install -g @leosdc/exploreio
 
-# (Opcional) Instale também a CLI standalone do Termaid se quiser rodar `termaid` direto no prompt
+# (Opcional) Instale também os CLIs standalone se quiser rodar `termaid` ou `mindio` direto no prompt
 npm install -g @leosdc/termaid
+npm install -g @leosdc/mindio
 
 # Ou execute sem instalar
 npx @leosdc/exploreio
@@ -58,20 +59,26 @@ exploreio -p index.html -m reader -t parchment
 ### A partir do código-fonte (Desenvolvimento Local)
 
 ```bash
-# Instala as dependências (incluindo `@leosdc/termaid`) e prepara o projeto
+# Instala as dependências (incluindo `@leosdc/termaid` e `@leosdc/mindio`) e prepara o projeto
 npm install
 npm run setup
 ```
 
 O assistente `npm run setup` (também acionado automaticamente ao instalar localmente em terminal interativo) pergunta se você deseja ativar os comandos globais **`exploreio`** e **`exp`** via `npm link` e permite escolher seu tema padrão (`midnight`, `parchment` ou `nord`), salvo em `~/.exploreiorc.json`.
 
-## 🧩 Dependência de Renderização Mermaid (`@leosdc/termaid`)
+## 🧩 Ecossistema & Dependências Oficiais (`@leosdc/termaid` e `@leosdc/mindio`)
 
-A renderização de diagramas Mermaid no **Exploreio** é delegada ao pacote oficial [**`@leosdc/termaid`**](https://github.com/Leosdc/termaid) ([npm](https://www.npmjs.com/package/@leosdc/termaid)), declarado em `dependencies` no `package.json`:
+O **Exploreio** integra nativamente dois pacotes oficiais do ecossistema `@leosdc/*`, ambos declarados em `dependencies` no `package.json`:
 
-- **Tipos suportados:** `flowchart` / `graph` (com `subgraph`), `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`, `timeline` e `gitGraph`.
+### Renderização Mermaid ([`@leosdc/termaid`](https://github.com/Leosdc/termaid))
+- **Tipos suportados:** `flowchart` / `graph` (com `subgraph`), `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`, `timeline` e `gitGraph` ([npm](https://www.npmjs.com/package/@leosdc/termaid)).
 - **Fallback seguro:** tipos ainda não suportados pelo Termaid (ex.: `gantt`, `pie`) exibem aviso discreto e o código-fonte destacado sem quebrar a leitura do documento.
 - **Temas sincronizados:** os 3 temas do Exploreio (`midnight`, `parchment`, `nord`) são repassados automaticamente para o motor do Termaid.
+
+### Grafo de Arquitetura & Impacto ([`@leosdc/mindio`](https://github.com/Leosdc/mindio))
+- **Grafo interativo no shell (`M`):** mapeia localmente ($0 tokens) os domínios, dependências e impacto do diretório atual e abre a TUI do Mindio embarcada, já focada no arquivo selecionado. Pressionar `Enter`/`e` em qualquer nó abre o arquivo diretamente no Leitor Fullscreen do Exploreio.
+- **Visualizador Web local (`B`):** sobe um servidor efêmero em `127.0.0.1` e abre o grafo interativo no navegador (modos *Domínios*, *Arquivos* e *Impacto*), encerrando o servidor automaticamente ao sair do Exploreio.
+- **Temas sincronizados:** o tema ativo no Exploreio (`midnight`, `parchment` ou `nord`) é aplicado automaticamente tanto na TUI quanto na interface web do Mindio ([npm](https://www.npmjs.com/package/@leosdc/mindio)).
 
 ## ⌨️ Principais Atalhos
 
