@@ -7,6 +7,13 @@
 
 import path from 'node:path';
 import {
+  analyzeCodebase,
+  normalizeRelPath,
+  runMindioTui,
+  startMindioWebServer,
+  type MindioWebServerHandle,
+} from '@leosdc/mindio';
+import {
   formatKeyEvent,
   formatKeyForDisplay,
   loadKeybindsRegistry,
@@ -247,6 +254,7 @@ export class ExploreioApp {
   private externalRefreshRunning = false;
   private readonly queuedExternalScopes = new Set<WatchScope>();
   private readonly deferredExternalScopes = new Set<WatchScope>();
+  private mindioWebServer: MindioWebServerHandle | null = null;
 
   constructor(options: ExploreioAppOptions) {
     this.currentDir = path.resolve(options.startDir);
@@ -279,6 +287,10 @@ export class ExploreioApp {
     const cleanup = (): void => {
       this.running = false;
       this.dirWatcher.close();
+      if (this.mindioWebServer) {
+        void this.mindioWebServer.close();
+        this.mindioWebServer = null;
+      }
       this.screen.leave();
     };
 
@@ -311,6 +323,10 @@ export class ExploreioApp {
   private shutdown(): void {
     this.running = false;
     this.dirWatcher.close();
+    if (this.mindioWebServer) {
+      void this.mindioWebServer.close();
+      this.mindioWebServer = null;
+    }
     process.stdout.off('resize', this.onResize);
     process.stdin.off('data', this.onStdinData);
     this.screen.leave();
@@ -788,6 +804,14 @@ export class ExploreioApp {
     }
     if (this.keybinds.matches('browser.openGitPanel', ev)) {
       await this.openGitPanel();
+      return;
+    }
+    if (this.keybinds.matches('browser.openMindioGraph', ev)) {
+      await this.openMindioGraph();
+      return;
+    }
+    if (this.keybinds.matches('browser.openMindioWeb', ev)) {
+      await this.openMindioWeb();
       return;
     }
     if (this.keybinds.matches('browser.refresh', ev)) {
@@ -1718,6 +1742,85 @@ export class ExploreioApp {
         this.draw();
       }
     });
+  }
+
+  private async openMindioGraph(): Promise<void> {
+    this.toastMessage = 'Mapeando arquitetura (@leosdc/mindio)...';
+    this.draw();
+    try {
+      const graph = await analyzeCodebase(this.currentDir);
+      const entry = this.currentEntries[this.selectedIndex];
+      const initialFocusNodeId =
+        entry && !entry.isDirectory
+          ? normalizeRelPath(path.relative(this.currentDir, entry.fullPath))
+          : undefined;
+
+      process.stdout.off('resize', this.onResize);
+      process.stdin.off('data', this.onStdinData);
+
+      let chosen = null;
+      try {
+        chosen = await runMindioTui({
+          graph,
+          theme: this.themeName,
+          initialFocusNodeId,
+          embedded: true,
+          onOpenFile: () => {
+            // O arquivo selecionado será aberto logo abaixo no Leitor do Exploreio
+          },
+        });
+      } finally {
+        process.stdout.on('resize', this.onResize);
+        process.stdin.on('data', this.onStdinData);
+        if (process.stdin.isTTY) {
+          process.stdin.setRawMode(true);
+        }
+        process.stdin.resume();
+        this.screen.forceClear();
+      }
+
+      if (chosen) {
+        this.toastMessage = `Mindio → abrindo ${chosen.relPath}`;
+        await this.openFileInReader(chosen.absPath);
+      } else {
+        this.toastMessage = `Mindio: ${graph.stats.totalFiles} arquivos · ${graph.stats.totalEdges} arestas (${graph.durationMs}ms)`;
+      }
+      this.draw();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.toastMessage = `Mindio erro: ${msg}`;
+      this.draw();
+    }
+  }
+
+  private async openMindioWeb(): Promise<void> {
+    this.toastMessage = 'Iniciando grafo Mindio no navegador (localhost)...';
+    this.draw();
+    try {
+      const graph = await analyzeCodebase(this.currentDir);
+      const entry = this.currentEntries[this.selectedIndex];
+      const focusNodeId =
+        entry && !entry.isDirectory
+          ? normalizeRelPath(path.relative(this.currentDir, entry.fullPath))
+          : undefined;
+
+      if (this.mindioWebServer) {
+        await this.mindioWebServer.close();
+        this.mindioWebServer = null;
+      }
+
+      this.mindioWebServer = await startMindioWebServer({
+        graph,
+        theme: this.themeName,
+        focusNodeId,
+        openBrowser: true,
+      });
+      this.toastMessage = `Mindio Web aberto em http://127.0.0.1:${this.mindioWebServer.port}`;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.toastMessage = `Mindio Web erro: ${msg}`;
+    }
+    this.draw();
   }
 
   private async openGitPanel(): Promise<void> {

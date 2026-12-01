@@ -25,7 +25,7 @@ import { fg, getTheme, type ThemeName, type ThemePalette } from './themes/palett
 import { BOLD, DIM, RESET } from './tui/ansi.js';
 import { ExploreioApp } from './tui/app.js';
 
-export const VERSION = '0.10.0';
+export const VERSION = '0.11.0';
 
 export function loadSavedDefaultTheme(): ThemeName {
   try {
@@ -168,6 +168,7 @@ export function getHelpText(
     `  ${cmd(k('browser.openFullscreen'))}  Abrir em shell Fullscreen  ${cmd(k('browser.openEditor'))}  Abrir no Editor Vim nativo`,
     `  ${cmd(k('browser.filter'))}  Filtrar / Buscar (n/N)     ${cmd(k('global.cycleTheme'))}  Trocar tema`,
     `  ${cmd(k('browser.openGitPanel'))}  Painel Git & GitHub        ${cmd(`${k('browser.createFile')} / ${k('browser.createFolder')}`)}  Novo arquivo (ext) / Nova pasta`,
+    `  ${cmd(k('browser.openMindioGraph'))}  Grafo Mindio (shell)       ${cmd(k('browser.openMindioWeb'))}  Grafo Mindio no browser (localhost)`,
     `  ${cmd(`${k('browser.duplicateEntry')}/${k('browser.renameEntry')}/${k('browser.deleteEntry')}`)}  Duplicar/Renomear/Excluir  ${cmd(k('browser.copyPath'))}  Copiar path · ${cmd(k('browser.toggleHidden'))} Ocultos`,
     `  ${cmd(k('global.openKeybinds'))}  Painel de Edição de Binds  ${cmd(k('global.help'))}  Ajuda · ${cmd(k('global.quit'))} Sair`,
     '',
