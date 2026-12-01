@@ -51,6 +51,7 @@
     "typescript": "^5.8.0"
   },
   "dependencies": {
+    "@leosdc/mindio": "^0.1.0",
     "@leosdc/termaid": "^0.3.0"
   }
 }
