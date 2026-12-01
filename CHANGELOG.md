@@ -7,6 +7,11 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ---
 
+## [Unreleased / Dev]
+
+### Adicionado
+- **Grafo de Arquitetura Interativo (`@leosdc/mindio`) (`M` e `B`):** integra [`@leosdc/mindio`](https://github.com/Leosdc/mindio) como dependência direta para mapear dependências, domínios e impacto do projeto com **$0 de tokens** (Camada 1 local); pressione **`M`** no Navegador para abrir o grafo interativo no terminal (e `Enter`/`e` para abrir qualquer nó direto no Leitor) ou **`B`** para abrir o visualizador web interativo em `localhost` protegido por token de sessão (#38).
+
 ## [0.10.0] - 2026-11-30
 
 ### Adicionado
