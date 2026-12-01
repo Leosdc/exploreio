@@ -7,6 +7,11 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ---
 
+## [0.11.1] - 2026-12-01
+
+### Corrigido
+- **Mindio Web (`Shift + B`) — Travamento ao reabrir grafo no navegador:** adiciona `closeMindioWebServerSafely()` com timeout *fail-safe* de `1000ms` e guarda de reentrância (`mindioWebOpening`) em `src/tui/app.ts`, além de atualizar `@leosdc/mindio` para `^0.1.1` (encerramento imediato de sockets HTTP `keep-alive`), impedindo travamento em `"Iniciando grafo Mindio no navegador (localhost)..."` após fechar uma aba anterior.
+
 ## [0.11.0] - 2026-12-01
 
 ### Adicionado
