@@ -255,6 +255,7 @@ export class ExploreioApp {
   private readonly queuedExternalScopes = new Set<WatchScope>();
   private readonly deferredExternalScopes = new Set<WatchScope>();
   private mindioWebServer: MindioWebServerHandle | null = null;
+  private mindioWebOpening = false;
 
   constructor(options: ExploreioAppOptions) {
     this.currentDir = path.resolve(options.startDir);
@@ -1793,20 +1794,46 @@ export class ExploreioApp {
     }
   }
 
+  private async closeMindioWebServerSafely(
+    server: MindioWebServerHandle,
+    timeoutMs = 1000,
+  ): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        server.close(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs);
+          timer.unref();
+        }),
+      ]);
+    } catch {
+      // Falha ao encerrar servidor anterior não deve impedir a abertura do novo grafo
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   private async openMindioWeb(): Promise<void> {
+    if (this.mindioWebOpening) {
+      return;
+    }
+    this.mindioWebOpening = true;
     this.toastMessage = 'Iniciando grafo Mindio no navegador (localhost)...';
     this.draw();
     try {
-      const graph = await analyzeCodebase(this.currentDir);
+      const targetDir = this.currentDir;
+      const graph = await analyzeCodebase(targetDir);
       const entry = this.currentEntries[this.selectedIndex];
       const focusNodeId =
         entry && !entry.isDirectory
-          ? normalizeRelPath(path.relative(this.currentDir, entry.fullPath))
+          ? normalizeRelPath(path.relative(targetDir, entry.fullPath))
           : undefined;
 
-      if (this.mindioWebServer) {
-        await this.mindioWebServer.close();
-        this.mindioWebServer = null;
+      const previousServer = this.mindioWebServer;
+      this.mindioWebServer = null;
+      if (previousServer) {
+        await this.closeMindioWebServerSafely(previousServer);
       }
 
       this.mindioWebServer = await startMindioWebServer({
@@ -1819,8 +1846,10 @@ export class ExploreioApp {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       this.toastMessage = `Mindio Web erro: ${msg}`;
+    } finally {
+      this.mindioWebOpening = false;
+      this.draw();
     }
-    this.draw();
   }
 
   private async openGitPanel(): Promise<void> {
