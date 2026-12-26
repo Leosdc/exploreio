@@ -15,6 +15,8 @@ export interface ClipboardCommand {
 export interface ClipboardResult {
   readonly ok: boolean;
   readonly method?: string;
+  readonly fallback?: boolean;
+  readonly hint?: string;
   readonly error?: string;
 }
 
@@ -22,6 +24,7 @@ export type ClipboardRunner = (cmd: ClipboardCommand, text: string, timeoutMs: n
 
 export interface CopyClipboardOptions {
   readonly platform?: NodeJS.Platform;
+  readonly env?: NodeJS.ProcessEnv;
   readonly timeoutMs?: number;
   readonly allowOsc52Fallback?: boolean;
   readonly writeOsc52?: (sequence: string) => void;
@@ -30,11 +33,34 @@ export interface CopyClipboardOptions {
 
 const DEFAULT_TIMEOUT_MS = 4000;
 
+const CMD_WL_COPY: ClipboardCommand = { command: 'wl-copy', args: [], label: 'wl-copy' };
+const CMD_XCLIP: ClipboardCommand = { command: 'xclip', args: ['-selection', 'clipboard'], label: 'xclip' };
+const CMD_XSEL: ClipboardCommand = { command: 'xsel', args: ['--clipboard', '--input'], label: 'xsel' };
+const CMD_CLIP_EXE: ClipboardCommand = { command: 'clip.exe', args: [], label: 'clip' };
+const CMD_TMUX: ClipboardCommand = { command: 'tmux', args: ['load-buffer', '-w', '-'], label: 'tmux' };
+
+function detectLinuxSession(env: NodeJS.ProcessEnv): {
+  isWayland: boolean;
+  isX11: boolean;
+  isWsl: boolean;
+  isTmux: boolean;
+} {
+  const sessionType = env.XDG_SESSION_TYPE?.toLowerCase();
+  const isWayland = Boolean(env.WAYLAND_DISPLAY) || sessionType === 'wayland';
+  const isX11 = !isWayland && (Boolean(env.DISPLAY) || sessionType === 'x11');
+  const isWsl = Boolean(env.WSL_DISTRO_NAME || env.WSL_INTEROP);
+  const isTmux = Boolean(env.TMUX);
+  return { isWayland, isX11, isWsl, isTmux };
+}
+
 /**
  * Retorna a lista ordenada de comandos nativos de clipboard para a plataforma informada.
  * Todos consomem o conteúdo exclusivamente via stdin (sem interpolação em argumentos).
  */
-export function getClipboardCommands(platform: NodeJS.Platform = process.platform): readonly ClipboardCommand[] {
+export function getClipboardCommands(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env
+): readonly ClipboardCommand[] {
   if (platform === 'win32') {
     return [
       {
@@ -47,11 +73,7 @@ export function getClipboardCommands(platform: NodeJS.Platform = process.platfor
         ],
         label: 'powershell-clipboard',
       },
-      {
-        command: 'clip.exe',
-        args: [],
-        label: 'clip',
-      },
+      CMD_CLIP_EXE,
     ];
   }
 
@@ -59,17 +81,45 @@ export function getClipboardCommands(platform: NodeJS.Platform = process.platfor
     return [{ command: 'pbcopy', args: [], label: 'pbcopy' }];
   }
 
-  return [
-    { command: 'wl-copy', args: [], label: 'wl-copy' },
-    { command: 'xclip', args: ['-selection', 'clipboard'], label: 'xclip' },
-    { command: 'xsel', args: ['--clipboard', '--input'], label: 'xsel' },
-  ];
+  const { isX11, isWsl, isTmux } = detectLinuxSession(env);
+  const commands: ClipboardCommand[] = [];
+
+  if (isWsl) {
+    commands.push(CMD_CLIP_EXE);
+  }
+
+  if (isX11) {
+    commands.push(CMD_XCLIP, CMD_XSEL, CMD_WL_COPY);
+  } else {
+    commands.push(CMD_WL_COPY, CMD_XCLIP, CMD_XSEL);
+  }
+
+  if (isTmux) {
+    commands.push(CMD_TMUX);
+  }
+
+  return commands;
 }
 
-/** Gera a sequência ANSI OSC 52 segura em Base64 para fallback em terminais remotos/SSH. */
-export function formatOsc52Sequence(text: string): string {
+/**
+ * Gera a sequência ANSI OSC 52 segura em Base64 para fallback em terminais remotos/SSH.
+ * Quando executado dentro do tmux, encapsula com DCS passthrough para não ser descartada.
+ */
+export function formatOsc52Sequence(text: string, env: NodeJS.ProcessEnv = process.env): string {
   const encoded = Buffer.from(text, 'utf8').toString('base64');
-  return `\x1b]52;c;${encoded}\x07`;
+  const osc = `\x1b]52;c;${encoded}\x07`;
+  if (env.TMUX) {
+    return `\x1bPtmux;\x1b${osc}\x1b\\`;
+  }
+  return osc;
+}
+
+function getOsc52Hint(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string | undefined {
+  if (platform !== 'linux') return undefined;
+  const { isWayland, isX11 } = detectLinuxSession(env);
+  if (isWayland) return 'instale wl-clipboard para cópia nativa no Wayland';
+  if (isX11) return 'instale xclip ou xsel para cópia nativa no X11';
+  return 'instale xclip, xsel ou wl-clipboard para cópia nativa';
 }
 
 function runClipboardCommand(cmd: ClipboardCommand, text: string, timeoutMs: number): Promise<void> {
@@ -117,9 +167,10 @@ export async function copyTextToClipboard(
   }
 
   const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const runner = options.runner ?? runClipboardCommand;
-  const commands = getClipboardCommands(platform);
+  const commands = getClipboardCommands(platform, env);
 
   let lastError = 'Nenhum utilitário de clipboard disponível';
   for (const cmd of commands) {
@@ -136,8 +187,13 @@ export async function copyTextToClipboard(
     const writer = options.writeOsc52 ?? ((seq: string) => {
       process.stdout.write(seq);
     });
-    writer(formatOsc52Sequence(text));
-    return { ok: true, method: 'osc52' };
+    writer(formatOsc52Sequence(text, env));
+    return {
+      ok: true,
+      method: 'osc52',
+      fallback: true,
+      hint: getOsc52Hint(platform, env),
+    };
   }
 
   return { ok: false, error: lastError };
