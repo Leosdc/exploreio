@@ -7,6 +7,11 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ---
 
+## [Unreleased / Dev]
+
+### Corrigido
+- **Clipboard Linux (`y`) — Sessões X11, Wayland, WSL e `tmux`:** detecta o tipo de sessão em `src/tui/clipboard.ts` para priorizar `xclip`/`xsel` em X11, `wl-copy` em Wayland e `clip.exe` em WSL; adiciona fallback `tmux load-buffer -w -` e encapsulamento DCS passthrough (`\x1bPtmux;...`) para OSC 52 dentro do `tmux`; atualiza os toasts em `src/tui/app.ts` para indicar explicitamente quando a cópia usa fallback OSC 52 e orientar a instalação de `xclip`/`xsel` (X11) ou `wl-clipboard` (Wayland).
+
 ## [0.11.1] - 2026-12-01
 
 ### Corrigido
