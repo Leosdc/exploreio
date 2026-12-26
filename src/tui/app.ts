@@ -87,7 +87,7 @@ import {
 } from '../renderers/index.js';
 import { bg, fg, getTheme, nextTheme, type ThemeName, type ThemePalette } from '../themes/palette.js';
 import { BOLD, DIM, ITALIC, RESET, fitAnsi, highlightSearch, stripUnsafeAnsi, truncateAnsi, visibleLength } from './ansi.js';
-import { copyTextToClipboard } from './clipboard.js';
+import { copyTextToClipboard, type ClipboardResult } from './clipboard.js';
 import {
   applyModalOverlay,
   createInitialModalState,
@@ -1139,6 +1139,17 @@ export class ExploreioApp {
     this.draw();
   }
 
+  private formatClipboardToast(label: string, value: string, result: ClipboardResult): string {
+    if (!result.ok) {
+      return `Falha ao copiar: ${stripUnsafeAnsi(result.error ?? 'clipboard indisponível')}`;
+    }
+    const safeValue = stripUnsafeAnsi(value);
+    if (result.fallback && result.hint) {
+      return `${label} (OSC 52 — ${stripUnsafeAnsi(result.hint)}): ${safeValue}`;
+    }
+    return `${label}: ${safeValue}`;
+  }
+
   private async copySelectedPath(): Promise<void> {
     const targetPath =
       this.view === 'reader'
@@ -1146,11 +1157,7 @@ export class ExploreioApp {
         : (this.currentEntries[this.selectedIndex]?.fullPath ?? this.currentDir);
 
     const result = await copyTextToClipboard(targetPath);
-    if (result.ok) {
-      this.toastMessage = `Caminho copiado: ${stripUnsafeAnsi(targetPath)}`;
-    } else {
-      this.toastMessage = `Falha ao copiar caminho: ${stripUnsafeAnsi(result.error ?? 'clipboard indisponível')}`;
-    }
+    this.toastMessage = this.formatClipboardToast('Caminho copiado', targetPath, result);
     this.draw();
   }
 
@@ -2495,9 +2502,7 @@ export class ExploreioApp {
     }
     if (!value) return;
     const res = await copyTextToClipboard(value);
-    this.toastMessage = res.ok
-      ? `Copiado: ${stripUnsafeAnsi(value)}`
-      : `Falha ao copiar: ${stripUnsafeAnsi(res.error ?? 'clipboard indisponível')}`;
+    this.toastMessage = this.formatClipboardToast('Copiado', value, res);
     this.draw();
   }
 

@@ -200,14 +200,37 @@ describe('Exploreio FS, Input Decoder & CLI Args', () => {
     assert.equal(parsed.width, 100);
   });
 
-  it('copia caminhos com fallback multiplataforma seguro e OSC 52', async () => {
+  it('copia caminhos com fallback multiplataforma seguro, detecção de sessão Linux/tmux e OSC 52', async () => {
     assert.equal(getClipboardCommands('win32')[0]?.command, 'powershell.exe');
     assert.equal(getClipboardCommands('darwin')[0]?.command, 'pbcopy');
-    assert.equal(getClipboardCommands('linux')[0]?.command, 'wl-copy');
+    assert.equal(getClipboardCommands('linux', { WAYLAND_DISPLAY: 'wayland-0' })[0]?.command, 'wl-copy');
 
-    const osc = formatOsc52Sequence('C:\\Dev\\exploreio\\README.md');
+    // Sessão Linux X11 prioriza xclip/xsel antes de wl-copy
+    const x11Cmds = getClipboardCommands('linux', { XDG_SESSION_TYPE: 'x11', DISPLAY: ':0' });
+    assert.deepEqual(
+      x11Cmds.map((c) => c.command),
+      ['xclip', 'xsel', 'wl-copy']
+    );
+
+    // Sessão WSL prioriza clip.exe
+    const wslCmds = getClipboardCommands('linux', { WSL_DISTRO_NAME: 'Ubuntu' });
+    assert.equal(wslCmds[0]?.command, 'clip.exe');
+
+    // Dentro do tmux inclui fallback tmux load-buffer -w -
+    const tmuxCmds = getClipboardCommands('linux', {
+      XDG_SESSION_TYPE: 'x11',
+      TMUX: '/tmp/tmux-1000/default,123,0',
+    });
+    assert.equal(tmuxCmds[tmuxCmds.length - 1]?.command, 'tmux');
+    assert.deepEqual(tmuxCmds[tmuxCmds.length - 1]?.args, ['load-buffer', '-w', '-']);
+
+    const osc = formatOsc52Sequence('C:\\Dev\\exploreio\\README.md', {});
     assert.ok(osc.startsWith('\x1b]52;c;'));
     assert.ok(osc.endsWith('\x07'));
+
+    const tmuxOsc = formatOsc52Sequence('/home/dev/projeto', { TMUX: '/tmp/tmux-1000/default,1,0' });
+    assert.ok(tmuxOsc.startsWith('\x1bPtmux;\x1b\x1b]52;c;'));
+    assert.ok(tmuxOsc.endsWith('\x07\x1b\\'));
 
     const emptyRes = await copyTextToClipboard('');
     assert.equal(emptyRes.ok, false);
@@ -226,10 +249,12 @@ describe('Exploreio FS, Input Decoder & CLI Args', () => {
     assert.equal(nativeRes.method, 'clip');
     assert.equal(tried.length, 2);
 
-    // Fallback OSC 52 quando todos comandos nativos falham
+    // Fallback OSC 52 quando todos comandos nativos falham em X11 + tmux
     let capturedOsc = '';
+    const tmuxEnv = { XDG_SESSION_TYPE: 'x11', TMUX: '/tmp/tmux-1000/default,1,0' };
     const oscRes = await copyTextToClipboard('/home/dev/projeto', {
       platform: 'linux',
+      env: tmuxEnv,
       allowOsc52Fallback: true,
       writeOsc52: (seq) => {
         capturedOsc = seq;
@@ -240,7 +265,9 @@ describe('Exploreio FS, Input Decoder & CLI Args', () => {
     });
     assert.equal(oscRes.ok, true);
     assert.equal(oscRes.method, 'osc52');
-    assert.equal(capturedOsc, formatOsc52Sequence('/home/dev/projeto'));
+    assert.equal(oscRes.fallback, true);
+    assert.ok(oscRes.hint?.includes('xclip'));
+    assert.equal(capturedOsc, formatOsc52Sequence('/home/dev/projeto', tmuxEnv));
   });
 
   it('monta e dispara comandos seguros para abrir arquivo em terminal fullscreen', async () => {
